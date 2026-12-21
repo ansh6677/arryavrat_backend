@@ -45,6 +45,12 @@ public class ApiExceptionHandler {
                 .body(Map.of("error", "Invalid value for parameter '" + ex.getName() + "'"));
     }
 
+    /** Photo bigger than spring.servlet.multipart.max-file-size. */
+    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+    public ResponseEntity<Map<String, String>> handleTooBig(Exception ex) {
+        return ResponseEntity.status(413).body(Map.of("error", "Photo is too large. Please pick one under 12 MB."));
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, String>> handleOther(Exception ex) {
         log.error("Unhandled error", ex);

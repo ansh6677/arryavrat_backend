@@ -23,12 +23,17 @@ public class User {
 
     private String email;
     private String address;
+    /**
+     * Area / landmark the customer lives near, e.g. "Shiv Mandir". Many
+     * customers share one, which is how delivery rounds are grouped.
+     */
+    private String landmark;
 
     /** BCrypt hash — never serialized in API responses */
     @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     private String password;
 
-    /** ADMIN | CUSTOMER */
+    /** ADMIN | VIEWER | STAFF | CUSTOMER */
     private String role;
 
     private boolean active = true;

@@ -23,6 +23,7 @@ import java.util.List;
  * Roles:
  *  - ADMIN  : full access (sab kuch add/edit/delete)
  *  - VIEWER : management panel view-only (GET only)
+ *  - STAFF  : customers (add/edit) + daily entries only — nothing else
  *  - CUSTOMER : own bill only
  */
 @Configuration
@@ -61,6 +62,17 @@ public class SecurityConfig {
                         .requestMatchers("/api/auth/**", "/api/public/**", "/error").permitAll()
                         // Staff management is restricted to full-access admins
                         .requestMatchers("/api/admin/staff/**").hasRole("ADMIN")
+                        // STAFF: only what the customer page and the daily-entry sheet need
+                        .requestMatchers(HttpMethod.GET,
+                                "/api/admin/customers", "/api/admin/customers/*", "/api/admin/customers/*/bill",
+                                "/api/admin/products", "/api/admin/offers/live", "/api/admin/entries")
+                            .hasAnyRole("ADMIN", "VIEWER", "STAFF")
+                        .requestMatchers(HttpMethod.POST,
+                                "/api/admin/customers", "/api/admin/entries", "/api/admin/entries/bulk",
+                                "/api/admin/entries/delete-bulk")
+                            .hasAnyRole("ADMIN", "STAFF")
+                        .requestMatchers(HttpMethod.PUT, "/api/admin/customers/*").hasAnyRole("ADMIN", "STAFF")
+                        .requestMatchers(HttpMethod.DELETE, "/api/admin/entries/*").hasAnyRole("ADMIN", "STAFF")
                         // View-only staff can READ everything
                         .requestMatchers(HttpMethod.GET, "/api/admin/**").hasAnyRole("ADMIN", "VIEWER")
                         // Add/edit/delete is restricted to full-access admins

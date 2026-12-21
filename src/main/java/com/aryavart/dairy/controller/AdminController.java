@@ -122,6 +122,7 @@ public class AdminController {
         user.setPhone(phone);
         user.setEmail(req.email());
         user.setAddress(req.address());
+        user.setLandmark(cleanLandmark(req.landmark()));
         String rawPassword = (req.password() == null || req.password().isBlank()) ? phone : req.password();
         user.setPassword(passwordEncoder.encode(rawPassword));
         user.setRole("CUSTOMER");
@@ -151,6 +152,7 @@ public class AdminController {
         }
         if (req.email() != null) user.setEmail(req.email());
         if (req.address() != null) user.setAddress(req.address());
+        if (req.landmark() != null) user.setLandmark(cleanLandmark(req.landmark()));
         if (req.password() != null && !req.password().isBlank()) {
             user.setPassword(passwordEncoder.encode(req.password()));
         }
@@ -158,6 +160,21 @@ public class AdminController {
         if (req.preferredProductIds() != null) user.setPreferredProductIds(req.preferredProductIds());
         if (req.preferredQuantities() != null) user.setPreferredQuantities(req.preferredQuantities());
         return userRepository.save(user);
+    }
+
+    /**
+     * Trims and collapses spaces, and reuses the spelling already on file when
+     * only the case differs, so "shiv mandir" joins "Shiv Mandir" instead of
+     * starting a second group. Blank means no landmark.
+     */
+    private String cleanLandmark(String raw) {
+        if (raw == null) return null;
+        String l = raw.trim().replaceAll("\\s+", " ");
+        if (l.isEmpty()) return null;
+        for (User u : userRepository.findByRoleOrderByNameAsc("CUSTOMER")) {
+            if (u.getLandmark() != null && u.getLandmark().trim().equalsIgnoreCase(l)) return u.getLandmark().trim();
+        }
+        return l;
     }
 
     /** Any customer's date-range bill (entries + payments + outstanding). */
@@ -386,7 +403,8 @@ public class AdminController {
      * refusing the whole request would just make the user try again blind.
      */
     @PostMapping("/entries/delete-bulk")
-    public Map<String, Object> deleteEntries(@RequestBody Map<String, List<String>> body) {
+    public Map<String, Object> deleteEntries(@RequestBody Map<String, List<String>> body,
+                                             org.springframework.security.core.Authentication auth) {
         List<String> ids = body == null ? null : body.get("ids");
         if (ids == null || ids.isEmpty()) throw badRequest("Select at least one entry to delete");
         if (ids.size() > 500) throw badRequest("Please delete 500 entries or fewer at a time");
@@ -396,6 +414,7 @@ public class AdminController {
         for (String id : ids) {
             DailyEntry entry = entryRepository.findById(id).orElse(null);
             if (entry == null) continue;
+            guardStaffEntry(entry, auth);
             // A paid entry carries its auto-payment with it, so totals stay correct.
             if (entry.getLinkedPaymentId() != null && paymentRepository.existsById(entry.getLinkedPaymentId())) {
                 paymentRepository.deleteById(entry.getLinkedPaymentId());
@@ -408,14 +427,28 @@ public class AdminController {
     }
 
     @DeleteMapping("/entries/{id}")
-    public Map<String, String> deleteEntry(@PathVariable String id) {
+    public Map<String, String> deleteEntry(@PathVariable String id,
+                                           org.springframework.security.core.Authentication auth) {
         DailyEntry entry = entryRepository.findById(id).orElseThrow(() -> notFound("Entry not found"));
+        guardStaffEntry(entry, auth);
         // A paid entry carries its auto-payment with it, so totals stay correct.
         if (entry.getLinkedPaymentId() != null && paymentRepository.existsById(entry.getLinkedPaymentId())) {
             paymentRepository.deleteById(entry.getLinkedPaymentId());
         }
         entryRepository.deleteById(id);
         return Map.of("status", "deleted");
+    }
+
+    /**
+     * Daily-entry staff may remove ordinary entries (to fix a wrong tap) but
+     * not an old due — that is a money decision, the same as a payment.
+     */
+    private void guardStaffEntry(DailyEntry entry, org.springframework.security.core.Authentication auth) {
+        boolean isStaff = auth != null && auth.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_STAFF".equals(a.getAuthority()));
+        if (isStaff && entry.isOldDue()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only an admin can remove an old due");
+        }
     }
 
     // ------------------------------ Payments ------------------------------
@@ -750,7 +783,7 @@ public class AdminController {
 
     @GetMapping("/staff")
     public List<User> staff() {
-        return userRepository.findByRoleInOrderByNameAsc(List.of("ADMIN", "VIEWER"));
+        return userRepository.findByRoleInOrderByNameAsc(List.of("ADMIN", "VIEWER", "STAFF"));
     }
 
     @PostMapping("/staff")
@@ -802,7 +835,7 @@ public class AdminController {
 
     private User staffById(String id) {
         User user = userRepository.findById(id).orElseThrow(() -> notFound("Staff member not found"));
-        if (!"ADMIN".equals(user.getRole()) && !"VIEWER".equals(user.getRole())) {
+        if (!List.of("ADMIN", "VIEWER", "STAFF").contains(user.getRole())) {
             throw badRequest("This user is not a staff account");
         }
         return user;
@@ -822,10 +855,10 @@ public class AdminController {
     }
 
     private String normalizeRole(String role) {
-        if (role == null) throw badRequest("Role is required (ADMIN or VIEWER)");
+        if (role == null) throw badRequest("Role is required (ADMIN, VIEWER or STAFF)");
         String r = role.trim().toUpperCase();
-        if (!r.equals("ADMIN") && !r.equals("VIEWER")) {
-            throw badRequest("Role must be ADMIN (full access) or VIEWER (view only)");
+        if (!r.equals("ADMIN") && !r.equals("VIEWER") && !r.equals("STAFF")) {
+            throw badRequest("Role must be ADMIN (full access), VIEWER (view only) or STAFF (customers + daily entry)");
         }
         return r;
     }

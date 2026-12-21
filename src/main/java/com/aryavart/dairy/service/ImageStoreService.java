@@ -24,7 +24,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Iterator;
-import java.util.Set;
 
 import static org.springframework.data.mongodb.core.query.Criteria.where;
 import static org.springframework.data.mongodb.core.query.Query.query;
@@ -51,9 +50,6 @@ public class ImageStoreService {
     /** JPEG quality for the re-encode — high enough that food still looks good. */
     private static final float QUALITY = 0.85f;
 
-    /** What the browser is allowed to send. */
-    private static final Set<String> ALLOWED = Set.of("image/jpeg", "image/jpg", "image/png", "image/webp");
-
     private final GridFsOperations gridFs;
 
     public ImageStoreService(GridFsOperations gridFs) {
@@ -66,22 +62,25 @@ public class ImageStoreService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Pick a photo to upload.");
         }
         String type = file.getContentType() == null ? "" : file.getContentType().toLowerCase();
-        if (!ALLOWED.contains(type)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "Only JPG, PNG or WebP photos can be uploaded.");
-        }
 
         try {
             byte[] raw = file.getBytes();
             byte[] body = raw;
             String stored = type;
 
-            // WebP has no ImageIO reader in a stock JDK, so it is kept as sent.
-            // Everything else is normalised to a modest JPEG.
+            // Some phones send a photo with no type or as octet-stream, so the
+            // bytes decide, not the label: anything ImageIO can decode is
+            // accepted and normalised to a modest JPEG.
             BufferedImage source = ImageIO.read(new ByteArrayInputStream(raw));
             if (source != null) {
                 body = toJpeg(shrink(source));
                 stored = MediaType.IMAGE_JPEG_VALUE;
+            } else if (isWebp(raw)) {
+                // WebP has no ImageIO reader in a stock JDK, so it is kept as sent.
+                stored = "image/webp";
+            } else {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Only JPG, PNG or WebP photos can be uploaded.");
             }
 
             String name = file.getOriginalFilename() == null ? "photo" : file.getOriginalFilename();
@@ -121,6 +120,12 @@ public class ImageStoreService {
         }
     }
 
+    /** RIFF....WEBP magic bytes. */
+    private static boolean isWebp(byte[] b) {
+        return b.length > 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F'
+                && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P';
+    }
+
     public record Loaded(byte[] bytes, String contentType) {
     }
 
@@ -154,7 +159,11 @@ public class ImageStoreService {
         g.fillRect(0, 0, tw, th);
         g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
         g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
-        g.drawImage(src.getScaledInstance(tw, th, java.awt.Image.SCALE_SMOOTH), 0, 0, null);
+        // Direct bilinear draw. getScaledInstance(SCALE_SMOOTH) took ~20x longer
+        // and enough memory to time out on the small hosting instance. The
+        // browser already shrinks photos before upload, so this rarely runs
+        // on a full-size original anyway.
+        g.drawImage(src, 0, 0, tw, th, null);
         g.dispose();
         return out;
     }
